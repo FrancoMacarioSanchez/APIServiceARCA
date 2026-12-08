@@ -13,3 +13,10 @@ Este repo es **APIServiceARCA**, un sistema de CoreX. Las decisiones, preferenci
 - Nunca escribas tokens, contraseñas, claves ni valores de .env en ningún archivo.
 - Al terminar, dejá un resumen estructural en `docs/SESION-<tema>.md` de este repo (qué se hizo, decisiones, qué falta) y apuntalo en `memoria/en-curso.md` de CoreXit.
 
+
+
+## Ramas y merges (regla de Franco, 2026-12-08)
+- No se crea un PR por hilo. Todos los cambios de Claude van a la rama única `Claude` del repo, no a `main` directo.
+- Los desarrolladores (Franco y su equipo) aprueban o no el merge de `Claude` a `main`.
+- Si la rama `Claude` no existe, crearla desde `main` y subirla con `git push -u origin Claude`. Si ya tiene commits de otro hilo, sumar encima. Nunca force-push.
+- Las memorias en `memoria/` de CoreXit siguen su propia regla (push directo a main, ver `memoria/LEEME.md`).
