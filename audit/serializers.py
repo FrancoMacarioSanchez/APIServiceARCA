@@ -15,6 +15,14 @@ class NuevaFacturacionSerializer(serializers.Serializer):
     # Nuevo campo obligatorio para la RG 5616
     cliente_condicion_iva = serializers.IntegerField(default=5)
 
+    # Opcionales. `referencia` hace que reintentar la misma factura no la emita dos veces.
+    referencia = serializers.CharField(max_length=100, required=False, allow_blank=True, default='')
+    fecha_comprobante = serializers.DateField(required=False)
+    # Período y vencimiento: ARCA los exige cuando el concepto es 2 (servicios) o 3 (productos y servicios)
+    servicio_desde = serializers.DateField(required=False)
+    servicio_hasta = serializers.DateField(required=False)
+    vencimiento_pago = serializers.DateField(required=False)
+
 class PeticionFacturacionSerializer(serializers.ModelSerializer):
     """
     Serializa el modelo para la consulta de la bitácora (GET).
