@@ -3,6 +3,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 import requests
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
@@ -12,6 +13,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.serialization import pkcs7
 
 from .models import ArcaToken
+
+AR = "{http://ar.gov.afip.dif.FEV1/}"
+ZONA_ARGENTINA = ZoneInfo("America/Argentina/Buenos_Aires")
+
+
+class ErrorIncierto(RuntimeError):
+    """El pedido de CAE salió pero no se pudo leer la respuesta: ARCA pudo haber emitido la factura."""
 
 # =========================================================
 # CONSTANTES
@@ -155,6 +163,11 @@ def solicitar_wsfe(soap_body, soap_action):
         raise RuntimeError(f"WSFEv1 error HTTP {response.status_code}: {response.text[:500]}")
     return response.text
 
+def _errores(root):
+    """Lista de (código, mensaje) del nodo Errors de una respuesta de WSFE."""
+    return [(err.findtext(f"{AR}Code", ""), err.findtext(f"{AR}Msg", "")) for err in root.iter(f"{AR}Err")]
+
+
 def obtener_ultimo_comprobante(token, cuit_emisor, punto_venta, tipo_comprobante):
     soap_body = f"""<?xml version="1.0" encoding="UTF-8"?>
 <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ar="http://ar.gov.afip.dif.FEV1/">
@@ -173,16 +186,59 @@ def obtener_ultimo_comprobante(token, cuit_emisor, punto_venta, tipo_comprobante
 
     respuesta = solicitar_wsfe(soap_body, "http://ar.gov.afip.dif.FEV1/FECompUltimoAutorizado")
     root = ET.fromstring(respuesta)
+    # Con un CUIT sin delegación o un punto de venta inválido, ARCA devuelve el error y CbteNro 0.
+    if errores := _errores(root):
+        raise RuntimeError("; ".join(f"Error {c}: {m}" for c, m in errores))
     cbte_nro = root.find(".//{http://ar.gov.afip.dif.FEV1/}CbteNro")
     
     if cbte_nro is None:
         raise RuntimeError(f"WSFEv1 no devolvió CbteNro: {respuesta[:500]}")
     return int(cbte_nro.text)
 
-def emitir_factura_arca(payload, cuit_emisor, punto_venta):
+def consultar_comprobante(cuit_emisor, punto_venta, tipo_comprobante, numero):
+    """Datos de un comprobante ya autorizado (FECompConsultar), o None si ARCA no lo tiene."""
+    token = obtener_token_wsfe()
+    soap_body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ar="http://ar.gov.afip.dif.FEV1/">
+   <soapenv:Body>
+      <ar:FECompConsultar>
+         <ar:Auth>
+            <ar:Token>{token.token}</ar:Token>
+            <ar:Sign>{token.sign}</ar:Sign>
+            <ar:Cuit>{cuit_emisor}</ar:Cuit>
+         </ar:Auth>
+         <ar:FeCompConsReq>
+            <ar:CbteTipo>{tipo_comprobante}</ar:CbteTipo>
+            <ar:CbteNro>{numero}</ar:CbteNro>
+            <ar:PtoVta>{punto_venta}</ar:PtoVta>
+         </ar:FeCompConsReq>
+      </ar:FECompConsultar>
+   </soapenv:Body>
+</soapenv:Envelope>"""
+    respuesta = solicitar_wsfe(soap_body, "http://ar.gov.afip.dif.FEV1/FECompConsultar")
+    root = ET.fromstring(respuesta)
+    datos = root.find(f".//{AR}ResultGet")
+    if datos is not None and datos.findtext(f"{AR}CodAutorizacion"):
+        return {
+            "cae": datos.findtext(f"{AR}CodAutorizacion"),
+            "cae_vencimiento": datos.findtext(f"{AR}FchVto", ""),
+            "fecha_comprobante": datos.findtext(f"{AR}CbteFch", ""),
+            "monto_total": Decimal(datos.findtext(f"{AR}ImpTotal", "0")),
+            "doc_tipo": int(datos.findtext(f"{AR}DocTipo") or 0),
+            "doc_nro": int(datos.findtext(f"{AR}DocNro") or 0),
+        }
+    errores = _errores(root)
+    if any(codigo == "602" for codigo, _ in errores):  # 602: no existen datos para lo consultado
+        return None
+    raise RuntimeError(f"No se pudo consultar el comprobante {numero}: {errores or respuesta[:300]}")
+
+
+def emitir_factura_arca(payload, cuit_emisor, punto_venta, antes_de_enviar=None):
     """
     Recibe los datos crudos del sistema origen y se comunica con WSFE.
     Retorna un diccionario estructurado con la respuesta.
+
+    `antes_de_enviar(numero)` se llama justo antes de pedir el CAE, para dejar guardado qué número se intentó.
     """
     token = obtener_token_wsfe()
     tipo_arca = payload.get("tipo_comprobante", 11) # Por defecto FC (11)
@@ -220,9 +276,11 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta):
     
     # Mapeo de datos del payload
     total = f"{float(payload.get('monto_total', 0)):.2f}"
-    fecha_cbte = datetime.now().strftime("%Y%m%d")
+    fecha = payload.get("fecha_comprobante") or datetime.now(ZONA_ARGENTINA).date()
+    fecha_cbte = fecha.strftime("%Y%m%d")
+    concepto = payload.get("concepto", 1)
     
-    tag(detalle, "Concepto", payload.get("concepto", 1)) # 1: Productos, 2: Servicios
+    tag(detalle, "Concepto", concepto) # 1: Productos, 2: Servicios, 3: ambos
     tag(detalle, "DocTipo", payload.get("cliente_doc_tipo", 99)) # 99: Consumidor Final
     tag(detalle, "DocNro", payload.get("cliente_doc_nro", 0))
     tag(detalle, "CbteDesde", numero_nuevo)
@@ -234,6 +292,11 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta):
     tag(detalle, "ImpOpEx", "0.00")
     tag(detalle, "ImpIVA", "0.00")
     tag(detalle, "ImpTrib", "0.00")
+    if concepto in (2, 3):
+        # Obligatorios para servicios. Sin dato, el período es el día del comprobante.
+        for nombre, campo in (("FchServDesde", "servicio_desde"), ("FchServHasta", "servicio_hasta"),
+                              ("FchVtoPago", "vencimiento_pago")):
+            tag(detalle, nombre, (payload.get(campo) or fecha).strftime("%Y%m%d"))
     tag(detalle, "MonId", "PES")
     tag(detalle, "MonCotiz", "1.000000")
     
@@ -243,8 +306,13 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta):
     soap_body_str = ET.tostring(envelope, encoding="utf-8", xml_declaration=True).decode("utf-8")
 
     # 3. Enviar petición
-    respuesta_xml = solicitar_wsfe(soap_body_str, "http://ar.gov.afip.dif.FEV1/FECAESolicitar")
-    root = ET.fromstring(respuesta_xml)
+    if antes_de_enviar:
+        antes_de_enviar(numero_nuevo)
+    try:
+        respuesta_xml = solicitar_wsfe(soap_body_str, "http://ar.gov.afip.dif.FEV1/FECAESolicitar")
+        root = ET.fromstring(respuesta_xml)
+    except Exception as e:
+        raise ErrorIncierto(f"ARCA no confirmó el comprobante {numero_nuevo}: {e}") from e
 
     # 4. Parsear respuesta
     def extract(name):
@@ -253,6 +321,8 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta):
 
     resultado = extract("Resultado")
     cae = extract("CAE")
+    if resultado not in ("A", "R") and any(c in ("500", "501", "502") for c, _ in _errores(root)):
+        raise ErrorIncierto(f"Error interno de ARCA al emitir el comprobante {numero_nuevo}: {_errores(root)}")
     cae_vencimiento = extract("CAEFchVto")
     
     # Capturar Errores y Observaciones de AFIP de manera segura
@@ -274,6 +344,7 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta):
         "cae": cae,
         "cae_vencimiento": cae_vencimiento,
         "numero_asignado": numero_nuevo if resultado == "A" else None,
+        "fecha_comprobante": fecha_cbte,
         "errores": errores,
         "xml_crudo": respuesta_xml
     }

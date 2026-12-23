@@ -14,6 +14,12 @@ class PeticionFacturacion(models.Model):
     tenant_id = models.CharField(max_length=100, help_text="Schema o identificador del cliente")
     punto_venta = models.IntegerField()
     
+    referencia = models.CharField(
+        max_length=100, blank=True, default='',
+        help_text="Identificador único de la factura en el sistema de origen: repetirlo no emite dos veces")
+    numero_intentado = models.BigIntegerField(
+        null=True, blank=True, help_text="Número con el que se pidió el CAE. Sirve para recuperarlo si se cortó la conexión")
+
     # Datos core
     cuit_emisor = models.CharField(max_length=15)
     monto_total = models.DecimalField(max_digits=15, decimal_places=2)
@@ -35,6 +41,13 @@ class PeticionFacturacion(models.Model):
             models.Index(fields=['sistema_origen', 'tenant_id']),
             models.Index(fields=['fecha_hora']),
             models.Index(fields=['estado']),
+        ]
+        constraints = [
+            # Un solo pedido en curso por factura: dos clics seguidos no emiten dos veces.
+            models.UniqueConstraint(
+                fields=['sistema_origen', 'tenant_id', 'referencia'],
+                condition=models.Q(estado='PENDIENTE') & ~models.Q(referencia=''),
+                name='una_peticion_en_curso_por_referencia'),
         ]
 
     def __str__(self):
