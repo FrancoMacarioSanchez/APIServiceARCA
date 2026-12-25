@@ -3,13 +3,23 @@
 # SECURITY WARNING: keep the secret key used in production secret!
 
 import os
+import sys
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-secret-key-change-in-production")
-DEBUG = os.getenv("DJANGO_DEBUG", "True") == "True"
+TESTS = "test" in sys.argv
+# Apagado salvo que se pida: con DEBUG prendido, un error muestra la configuración a cualquiera
+DEBUG = os.getenv("DJANGO_DEBUG", "False").strip().lower() in ("1", "true")
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or ("solo-desarrollo" if DEBUG or TESTS else "")
+if not SECRET_KEY:
+    raise ImproperlyConfigured("Falta DJANGO_SECRET_KEY en el entorno (en desarrollo alcanza con DJANGO_DEBUG=True).")
 ALLOWED_HOSTS = ["*"]
+if not DEBUG:  # nginx termina el https
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -77,6 +87,17 @@ DATABASES = {
 }
 
 
+# --- Límite de intentos de ingreso (audit/limite_ingreso.py) ---
+AUTHENTICATION_BACKENDS = ["audit.limite_ingreso.BackendConLimite", "django.contrib.auth.backends.ModelBackend"]
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+# Compartida entre los workers de gunicorn; en los tests, en memoria
+CACHES["ingresos"] = {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "ingresos"} if TESTS else {
+    "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+    "LOCATION": os.getenv("INGRESOS_CACHE_DIR") or str(BASE_DIR / ".cache" / "ingresos"),
+    "OPTIONS": {"MAX_ENTRIES": 20000},
+}
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
@@ -122,11 +143,10 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
-# config/settings.py
-import os
-
+# Cada sistema entra con su clave. Sin valor en el entorno, ese sistema queda deshabilitado: no hay claves por defecto,
+# porque con una se emiten facturas.
 INTERNAL_API_KEYS = {
-    "Avany": os.getenv("API_KEY_AVANY", "clave-segura-avany-dev"),
-    "NexoRetail": os.getenv("API_KEY_NEXORETAIL", "clave-segura-nexo-dev"),
-    "CoreXIT": os.getenv("API_KEY_COREXIT", "clave-segura-core-dev"),
+    "Avany": os.getenv("API_KEY_AVANY", ""),
+    "NexoRetail": os.getenv("API_KEY_NEXORETAIL", ""),
+    "CoreXIT": os.getenv("API_KEY_COREXIT", ""),
 }
