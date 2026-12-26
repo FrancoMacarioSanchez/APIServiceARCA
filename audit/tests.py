@@ -130,3 +130,16 @@ class EmitirTests(TestCase):
         self.assertEqual((r.status_code, r.json()['detalle']['incierto']), (502, False))
         self.assertIn('600', r.json()['detalle']['error_interno'])
         self.assertEqual(arca.cuantos('FECAESolicitar'), 0)
+
+
+class ClavesTests(TestCase):
+    """Con una clave de estas se emiten facturas: sin configurarla, ese sistema no entra."""
+
+    def pedir(self, clave):
+        return self.client.get('/api/v1/billing/bitacora/', headers={'X-Api-Key': clave}).status_code
+
+    @override_settings(INTERNAL_API_KEYS={'CoreXIT': 'clave-de-test', 'Avany': ''})
+    def test_solo_entra_una_clave_configurada(self):
+        self.assertEqual(self.pedir('clave-de-test'), 200)
+        for clave in ('', ' ', 'otra', 'ñandú', 'clave-segura-core-dev'):
+            self.assertIn(self.pedir(clave), (401, 403), clave)
