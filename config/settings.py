@@ -149,4 +149,5 @@ INTERNAL_API_KEYS = {
     "Avany": os.getenv("API_KEY_AVANY", ""),
     "NexoRetail": os.getenv("API_KEY_NEXORETAIL", ""),
     "CoreXIT": os.getenv("API_KEY_COREXIT", ""),
+    "GestionAR": os.getenv("API_KEY_GESTIONAR", ""),
 }
