@@ -275,7 +275,10 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta, antes_de_enviar=None)
     detalle = ET.SubElement(detalles, "ar:FECAEDetRequest")
     
     # Mapeo de datos del payload
-    total = f"{float(payload.get('monto_total', 0)):.2f}"
+    total = f"{Decimal(str(payload.get('monto_total', 0))):.2f}"
+    alicuotas = payload.get("iva") or []    # vacío en comprobantes C: el total va como neto
+    importe_iva = sum((a["importe"] for a in alicuotas), Decimal("0"))
+    neto = sum((a["base"] for a in alicuotas), Decimal("0")) if alicuotas else Decimal(total)
     fecha = payload.get("fecha_comprobante") or datetime.now(ZONA_ARGENTINA).date()
     fecha_cbte = fecha.strftime("%Y%m%d")
     concepto = payload.get("concepto", 1)
@@ -288,10 +291,10 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta, antes_de_enviar=None)
     tag(detalle, "CbteFch", fecha_cbte)
     tag(detalle, "ImpTotal", total)
     tag(detalle, "ImpTotConc", "0.00")
-    tag(detalle, "ImpNeto", total) # Asumiendo Factura C o Exento
+    tag(detalle, "ImpNeto", f"{neto:.2f}")
     tag(detalle, "ImpOpEx", "0.00")
-    tag(detalle, "ImpIVA", "0.00")
     tag(detalle, "ImpTrib", "0.00")
+    tag(detalle, "ImpIVA", f"{importe_iva:.2f}")
     if concepto in (2, 3):
         # Obligatorios para servicios. Sin dato, el período es el día del comprobante.
         for nombre, campo in (("FchServDesde", "servicio_desde"), ("FchServHasta", "servicio_hasta"),
@@ -302,6 +305,22 @@ def emitir_factura_arca(payload, cuit_emisor, punto_venta, antes_de_enviar=None)
     
     # Nuevo tag obligatorio según RG 5616 (Ej: 5 es Consumidor Final)
     tag(detalle, "CondicionIVAReceptorId", payload.get("cliente_condicion_iva", 5))
+
+    if asociado := payload.get("asociado"):
+        cbte = ET.SubElement(ET.SubElement(detalle, "ar:CbtesAsoc"), "ar:CbteAsoc")
+        tag(cbte, "Tipo", asociado["tipo"])
+        tag(cbte, "PtoVta", asociado["punto_venta"])
+        tag(cbte, "Nro", asociado["numero"])
+        tag(cbte, "Cuit", cuit_emisor)
+        if asociado.get("fecha"):
+            tag(cbte, "CbteFch", asociado["fecha"].strftime("%Y%m%d"))
+    if alicuotas:
+        contenedor = ET.SubElement(detalle, "ar:Iva")
+        for a in alicuotas:
+            nodo = ET.SubElement(contenedor, "ar:AlicIva")
+            tag(nodo, "Id", a["id"])
+            tag(nodo, "BaseImp", f"{a['base']:.2f}")
+            tag(nodo, "Importe", f"{a['importe']:.2f}")
 
     soap_body_str = ET.tostring(envelope, encoding="utf-8", xml_declaration=True).decode("utf-8")
 

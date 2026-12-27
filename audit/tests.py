@@ -81,6 +81,38 @@ class EmitirTests(TestCase):
         self.assertNotIn('FchServDesde', arca.pedidos[-1][1])
         self.assertTrue(re.search(r'<ar:Concepto>1<', arca.pedidos[-1][1]))
 
+    def test_factura_a_discrimina_iva(self):
+        arca = FakeArca()
+        r = self.emitir(arca, tipo_comprobante=1, concepto=1, monto_total='231.50', cliente_condicion_iva=1,
+                        iva=[{'id': 5, 'base': '100.00', 'importe': '21.00'}, {'id': 4, 'base': '100.00', 'importe': '10.50'}])
+        self.assertEqual(r.status_code, 201, r.content)
+        xml = arca.pedidos[-1][1]
+        for campo, valor in (('CbteTipo', 1), ('ImpTotal', '231.50'), ('ImpNeto', '200.00'), ('ImpIVA', '31.50')):
+            self.assertIn(f'<ar:{campo}>{valor}</ar:{campo}>', xml)
+        self.assertIn('<ar:Iva><ar:AlicIva><ar:Id>5</ar:Id><ar:BaseImp>100.00</ar:BaseImp><ar:Importe>21.00</ar:Importe></ar:AlicIva>', xml)
+
+    def test_nota_de_credito_b_lleva_la_factura_asociada(self):
+        arca = FakeArca()
+        r = self.emitir(arca, tipo_comprobante=8, monto_total='121', iva=[{'id': 5, 'base': '100', 'importe': '21'}],
+                        asociado={'tipo': 6, 'punto_venta': 3, 'numero': 4, 'fecha': '2026-12-20'})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertIn('<ar:CbtesAsoc><ar:CbteAsoc><ar:Tipo>6</ar:Tipo><ar:PtoVta>3</ar:PtoVta><ar:Nro>4</ar:Nro>'
+                      '<ar:Cuit>20111111112</ar:Cuit><ar:CbteFch>20261220</ar:CbteFch>', arca.pedidos[-1][1])
+
+    def test_datos_de_iva_o_notas_mal_armados_no_llegan_a_arca(self):
+        arca = FakeArca()
+        bien = [{'id': 5, 'base': '100', 'importe': '21'}]
+        for extra, campo in (({'tipo_comprobante': 1}, 'iva'), ({'tipo_comprobante': 11, 'iva': bien}, 'iva'),
+                             ({'tipo_comprobante': 6, 'iva': bien, 'monto_total': '120'}, 'monto_total'),
+                             ({'tipo_comprobante': 6, 'iva': [{'id': 5, 'base': '100', 'importe': '10'}], 'monto_total': '110'}, 'iva'),
+                             ({'tipo_comprobante': 6, 'iva': bien * 2, 'monto_total': '242'}, 'iva'),
+                             ({'tipo_comprobante': 13}, 'asociado'), ({'tipo_comprobante': 'A'}, 'tipo_comprobante'),
+                             ({'tipo_comprobante': 13, 'asociado': {'tipo': 6, 'punto_venta': 1, 'numero': 1}}, 'asociado')):
+            r = self.emitir(arca, **extra)
+            self.assertEqual(r.status_code, 400, extra)
+            self.assertIn(campo, r.json(), extra)
+        self.assertEqual(arca.pedidos, [])
+
     def test_repetir_la_referencia_devuelve_la_misma_factura(self):
         arca = FakeArca()
         self.emitir(arca)
